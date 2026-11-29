@@ -471,18 +471,26 @@ and is the easiest way to get this wrong.
 The dependency audit reports to the step summary rather than failing the build.
 Deprecated packages still fail.
 
-**Dependabot alert state (2026-11-29).** 320 alerts exist in total, 319 are
-`fixed`, and **exactly one is open: `glob` (#321, medium).** The earlier note
-here said the high-severity advisories came through `@prisma/client` — they did
-not. `effect` arrives through the `prisma` **CLI** (a devDependency) →
-`@prisma/config`; `@prisma/client` declares no dependency on it.
+**Dependabot alert state (2026-11-29).** 320 alerts exist in total and **all
+320 are `fixed`. None is open.** Keep it that way: with nothing standing, a new
+alert is visible the moment it arrives instead of being one line in a list of
+fifty.
 
-`glob` is deliberately deferred. Its only fix is `14.0.2+`, and the vulnerable
-copies sit at `glob 10.5.0` under
-`jest → @jest/transform → babel-plugin-istanbul → test-exclude` and
-`glob 13.0.7` under `jest`. Forcing a four-major override through Jest's
-coverage instrumentation, to fix a dev-only post-timeout traversal, is not
-worth it. It clears when Jest's own chain moves.
+The earlier note here said the high-severity advisories came through
+`@prisma/client` — they did not. `effect` arrives through the `prisma` **CLI**
+(a devDependency) → `@prisma/config`; `@prisma/client` declares no dependency
+on it.
+
+The last one to close, `glob` (#321), needed the override in PR #219. Nothing
+upstream reaches its fix: the advisory's range is `>= 9.0.0, <= 14.0.1`, the
+only patched version is `14.0.2`, and `test-exclude@8.0.0` — the newest release
+— still declares `glob: ^13.0.6`. The vulnerable copies sat at `glob 10.5.0`
+under `jest → @jest/transform → babel-plugin-istanbul → test-exclude` and
+`glob 13.0.7` under `jest`, so waiting was never a plan.
+
+**`jest --coverage` is the check that matters for anything in that chain.** A
+plain `jest` run never loads `test-exclude` or `babel-plugin-istanbul`, so it
+cannot tell you whether a glob or istanbul change is safe.
 
 PR #217 closed 48 of those alerts — 16 high, 24 medium, 8 low — all in dev and
 build tooling, never in either app's runtime path: `undici` (32, via `jsdom`
