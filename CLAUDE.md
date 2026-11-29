@@ -471,24 +471,37 @@ and is the easiest way to get this wrong.
 The dependency audit reports to the step summary rather than failing the build.
 Deprecated packages still fail.
 
-**Dependabot alert state (2026-11-29).** There are no open high-severity
-alerts. PR #217 cleared 48 of 50 by bumping transitive dev and build tooling;
-all 50 were in that tooling, never in either app's runtime path. The earlier
-note here said the advisories came through `@prisma/client` — they did not.
-`effect` arrives through the `prisma` **CLI** (a devDependency) →
+**Dependabot alert state (2026-11-29).** 320 alerts exist in total, 319 are
+`fixed`, and **exactly one is open: `glob` (#321, medium).** The earlier note
+here said the high-severity advisories came through `@prisma/client` — they did
+not. `effect` arrives through the `prisma` **CLI** (a devDependency) →
 `@prisma/config`; `@prisma/client` declares no dependency on it.
 
-Two alerts remain, for different reasons:
+`glob` is deliberately deferred. Its only fix is `14.0.2+`, and the vulnerable
+copies sit at `glob 10.5.0` under
+`jest → @jest/transform → babel-plugin-istanbul → test-exclude` and
+`glob 13.0.7` under `jest`. Forcing a four-major override through Jest's
+coverage instrumentation, to fix a dev-only post-timeout traversal, is not
+worth it. It clears when Jest's own chain moves.
 
-- **`glob` (#321, medium)** — deliberately deferred. The only fix is `14.0.2+`,
-  and the vulnerable copies sit at `glob 10.5.0` under
-  `jest → @jest/transform → babel-plugin-istanbul → test-exclude` and
-  `glob 13.0.7` under `jest`. Forcing a four-major override through Jest's
-  coverage instrumentation, to fix a dev-only post-timeout traversal, is not
-  worth it. It clears when Jest's own chain moves.
-- **`next` (#5, medium)** — stale. The advisory's vulnerable range is
-  `>= 16.0.0-beta.0, < 16.1.7` and the pinned version is `16.4.6`, so it is
-  already patched; GitHub simply never re-evaluated the alert.
+PR #217 closed 48 of those alerts — 16 high, 24 medium, 8 low — all in dev and
+build tooling, never in either app's runtime path: `undici` (32, via `jsdom`
+under `vitest`), `vite` (10), `browserslist` (2), and one each of `esbuild`,
+`effect`, `baseline-browser-mapping` and `@babel/core`. The rest of the day's
+319 came from the `next` 16.4 and `@sentry/nextjs` 11 upgrades.
+
+**Do not trust `?state=open` on the alerts REST endpoint.** It reads a search
+index that lags the records: it returned `next` #5 as open when that alert had
+been `fixed` since 2026-10-23, and reported 50 open when roughly 240 were.
+Filter client-side instead:
+
+```bash
+gh api "repos/OWNER/REPO/dependabot/alerts?per_page=100" --paginate \
+  --jq '.[] | select(.state=="open") | "#\(.number) \(.security_advisory.severity) \(.dependency.package.name)"'
+```
+
+A single alert's own endpoint, and `dependency-graph/sbom`, both read the real
+record and agree with the lockfile.
 
 **When adding a `pnpm.overrides` entry, bound it on both sides.** An open
 `>=` range resolves to the next major the day one ships. Both attempts in #217
