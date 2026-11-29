@@ -14,11 +14,12 @@ updates:
   # One grouped PR per workspace for routine updates, individual PRs for majors
   # so breaking changes get reviewed on their own.
   - package-ecosystem: 'npm'
-    directories:
-      - '/'
-      - '/apps/backend'
-      - '/apps/frontend'
-      - '/packages/shared'
+    # pnpm keeps one lockfile at the root, and only the root scan can rewrite
+    # it. Listing the workspace packages as well produced a second PR for every
+    # frontend upgrade whose package.json edit had no matching lockfile change,
+    # so CI failed at `pnpm install --frozen-lockfile` before running anything.
+    # The root scan already covers every workspace package.
+    directory: '/'
     schedule:
       interval: 'weekly'
       day: 'monday'
