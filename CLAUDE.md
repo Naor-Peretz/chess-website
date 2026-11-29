@@ -468,10 +468,38 @@ no IPv6 route, so the direct host fails only there while working fine from
 Render and from a developer machine. That asymmetry reads as a dead database
 and is the easiest way to get this wrong.
 
-The dependency audit reports to the step summary rather than failing the build —
-every current high-severity advisory is transitive through `@prisma/client`,
-`@sentry/nextjs`, or the Next toolchain. Dependabot security updates are the
-remediation path. Deprecated packages still fail.
+The dependency audit reports to the step summary rather than failing the build.
+Deprecated packages still fail.
+
+**Dependabot alert state (2026-11-29).** There are no open high-severity
+alerts. PR #217 cleared 48 of 50 by bumping transitive dev and build tooling;
+all 50 were in that tooling, never in either app's runtime path. The earlier
+note here said the advisories came through `@prisma/client` — they did not.
+`effect` arrives through the `prisma` **CLI** (a devDependency) →
+`@prisma/config`; `@prisma/client` declares no dependency on it.
+
+Two alerts remain, for different reasons:
+
+- **`glob` (#321, medium)** — deliberately deferred. The only fix is `14.0.2+`,
+  and the vulnerable copies sit at `glob 10.5.0` under
+  `jest → @jest/transform → babel-plugin-istanbul → test-exclude` and
+  `glob 13.0.7` under `jest`. Forcing a four-major override through Jest's
+  coverage instrumentation, to fix a dev-only post-timeout traversal, is not
+  worth it. It clears when Jest's own chain moves.
+- **`next` (#5, medium)** — stale. The advisory's vulnerable range is
+  `>= 16.0.0-beta.0, < 16.1.7` and the pinned version is `16.4.6`, so it is
+  already patched; GitHub simply never re-evaluated the alert.
+
+**When adding a `pnpm.overrides` entry, bound it on both sides.** An open
+`>=` range resolves to the next major the day one ships. Both attempts in #217
+did exactly that: `effect: ">=3.22.1"` pulled 4.1.7 and broke
+`prisma generate`, and `vite: ">=7.3.7"` pulled 8.4.0, outside
+`@vitejs/plugin-react`'s peer range. The `vite`, `esbuild` and `effect` entries
+are bounded; the seven older ones are not, and should be.
+
+Note also that `pnpm update` will not re-resolve an **auto-installed peer** —
+`vite` stayed on the vulnerable version until it was declared explicitly in
+`apps/frontend` devDependencies, even with an override in place.
 
 `main` is protected by a ruleset (id 22445287): PR required, no force-push, no
 deletion, and these status checks must pass — `Quality`, `Build & Test`,
