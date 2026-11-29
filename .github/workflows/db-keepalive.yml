@@ -1,0 +1,90 @@
+name: Database keep-alive
+
+# Supabase idles a free-tier project that sees no database activity, and that
+# idle is the first link in the chain that took this service down for a month:
+# the project stopped answering, the next deploy's `prisma migrate deploy`
+# could not connect, and because the start command gates the server on that
+# command, nothing ever called `app.listen`. Render then held connections open
+# against an upstream that did not exist, so the service returned zero bytes
+# rather than an error -- which reads as a hang, not a failure, and is why it
+# went unnoticed.
+#
+# This workflow issues one real query on a schedule so the project never idles.
+#
+# Why it does not go through the backend: /api/health already runs
+# `prisma.user.count()`, so uptime.yml incidentally keeps the database warm --
+# but only for as long as the backend is up. The failure being prevented here
+# begins with the database unreachable and the backend therefore dead, so a
+# keep-alive routed through the backend is circular: it stops working at
+# exactly the moment it is needed. This job talks to Postgres directly.
+#
+# It also disambiguates an outage, which uptime.yml cannot do on its own:
+# uptime red + this green points at Render, both red points at the database.
+#
+# Note: GitHub disables scheduled workflows on a repository with no activity
+# for 60 days. If these runs stop appearing, re-enable it from the Actions tab.
+
+on:
+  schedule:
+    # Twice a day. Supabase measures its idle window in days, so this leaves
+    # room for several missed or delayed runs (scheduled workflows are queued
+    # best-effort and can be dropped under load).
+    - cron: '23 5,17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-keepalive
+  cancel-in-progress: false
+
+jobs:
+  query:
+    name: Query Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Touch the database
+        env:
+          # DATABASE_URL must be the *pooler* connection string
+          # (aws-1-ap-south-1.pooler.supabase.com:5432, user
+          # postgres.<project-ref>). The direct host, db.<project-ref>.supabase.co,
+          # publishes an AAAA record and no A record; GitHub runners have no
+          # IPv6 route, so the direct host fails here while working fine from
+          # Render and from a developer machine. That asymmetry is easy to
+          # misread as the database being down.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PGCONNECT_TIMEOUT: '15'
+          # A floor, not an override: an sslmode in the connection string still
+          # wins. Keeps the client from silently falling back to plaintext.
+          PGSSLMODE: require
+        run: |
+          set -u
+          if [ -z "${DATABASE_URL}" ]; then
+            echo "::error::DATABASE_URL secret is not set, so this workflow is keeping nothing alive"
+            exit 1
+          fi
+
+          # psql ships with the runner image; print the version so a future
+          # image change shows up in the log rather than as a mystery failure.
+          psql --version
+
+          # A count against a real table, mirroring what verifyConnection()
+          # does in src/database/prisma.ts, so this exercises table access and
+          # not just the TCP handshake -- an idled project can still complete a
+          # connection at the pooler.
+          for attempt in 1 2 3; do
+            if rows=$(psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -At \
+                        -c 'select count(*) from public.users;'); then
+              echo "Database answered on attempt ${attempt}: ${rows} users"
+              exit 0
+            fi
+            echo "Attempt ${attempt} failed"
+            if [ "${attempt}" -lt 3 ]; then
+              sleep 20
+            fi
+          done
+
+          echo "::error::Database unreachable after 3 attempts - the Supabase project may be paused"
+          exit 1

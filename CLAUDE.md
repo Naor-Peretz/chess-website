@@ -420,13 +420,14 @@ so one could not inject anything. Run `/dev-docs-update` before compacting.
 
 GitHub Actions workflows in `.github/workflows/`:
 
-| Workflow                 | Purpose                                                                 | Trigger                   |
-| ------------------------ | ----------------------------------------------------------------------- | ------------------------- |
-| `ci.yml`                 | `quality`, `build-test`, `security`, `e2e` in parallel; `smoke` on main | Every push/PR to main     |
-| `codeql.yml`             | SAST analysis (the blocking security gate)                              | Every push/PR + weekly    |
-| `container-security.yml` | Trivy Dockerfile config + CVE scan                                      | When Dockerfiles change   |
-| `plan-review.yml`        | Claude plan review, posts a `VERDICT:` line                             | PR changing a `*-plan.md` |
-| `uptime.yml`             | Probes the Render `/api/health` endpoint; doubles as a keep-alive       | Every 10 min + manual     |
+| Workflow                 | Purpose                                                                 | Trigger                    |
+| ------------------------ | ----------------------------------------------------------------------- | -------------------------- |
+| `ci.yml`                 | `quality`, `build-test`, `security`, `e2e` in parallel; `smoke` on main | Every push/PR to main      |
+| `codeql.yml`             | SAST analysis (the blocking security gate)                              | Every push/PR + weekly     |
+| `container-security.yml` | Trivy Dockerfile config + CVE scan                                      | When Dockerfiles change    |
+| `plan-review.yml`        | Claude plan review, posts a `VERDICT:` line                             | PR changing a `*-plan.md`  |
+| `uptime.yml`             | Probes the Render `/api/health` endpoint; doubles as a keep-alive       | Every 10 min + manual      |
+| `db-keepalive.yml`       | Queries Supabase Postgres directly so the project never idles           | 05:23 + 17:23 UTC + manual |
 
 **Jobs:** `quality` (format, lint, deprecated-package check), `build-test`
 (prisma validate/generate, build, 151 tests), `security` (dependency audit,
@@ -443,6 +444,29 @@ instance from sleeping (it idles out after ~15 minutes; a cold wake measured
 wall-clock deadline that sits inside `timeout-minutes`; an unbounded loop gets
 killed by the runner and reports `cancelled` rather than reaching its `exit 1`,
 which is exactly how the October outage stayed hidden.
+
+**Database keep-alive.** Supabase idles a free-tier project that sees no
+database activity, and that idle is the _first_ link in the outage chain:
+the project stopped answering, so `prisma migrate deploy` could not connect, so
+the start command never reached `node dist/server.js`. `db-keepalive.yml` runs
+one `select count(*) from public.users` twice a day to stop that from
+recurring.
+
+It deliberately does **not** go through the backend. `/api/health` already runs
+`prisma.user.count()`, so `uptime.yml` incidentally keeps the database warm —
+but only while the backend is up, and the failure being prevented starts with
+the backend dead. A keep-alive routed through it stops working at exactly the
+moment it is needed. Running the query from the runner also disambiguates an
+outage: uptime red + keep-alive green points at Render, both red points at the
+database.
+
+It needs a `DATABASE_URL` repository secret, and that secret **must be the
+pooler connection string** (`aws-1-ap-south-1.pooler.supabase.com:5432`, user
+`postgres.<project-ref>`). The direct host, `db.<project-ref>.supabase.co`,
+publishes an AAAA record and no A record — verified — and GitHub runners have
+no IPv6 route, so the direct host fails only there while working fine from
+Render and from a developer machine. That asymmetry reads as a dead database
+and is the easiest way to get this wrong.
 
 The dependency audit reports to the step summary rather than failing the build —
 every current high-severity advisory is transitive through `@prisma/client`,
