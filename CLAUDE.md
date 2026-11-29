@@ -473,8 +473,23 @@ every current high-severity advisory is transitive through `@prisma/client`,
 `@sentry/nextjs`, or the Next toolchain. Dependabot security updates are the
 remediation path. Deprecated packages still fail.
 
-`main` is protected by a ruleset: PR required, no force-push, no deletion, admin
-bypass.
+`main` is protected by a ruleset (id 22445287): PR required, no force-push, no
+deletion, and these status checks must pass — `Quality`, `Build & Test`,
+`Security`, `E2E & Accessibility`, `Analyze (javascript-typescript)`, `CodeQL`.
+
+`Post-deploy smoke` is deliberately **not** required: it is skipped on pull
+requests, because it probes the already-deployed service. Vercel's two checks
+are not required either — `Build & Test` already builds the frontend, so a
+preview-deploy hiccup should not block a backend fix. The six that are required
+were confirmed to report on all three kinds of pull request here: a docs-only
+one, a workflow-only one, and a Dependabot one.
+
+Branches do not have to be up to date before merging
+(`strict_required_status_checks_policy: false`), which keeps one merge to `main`
+from invalidating every other open pull request. Admin bypass remains `always`,
+so these checks can still be overridden — but that is now a deliberate act with
+a warning, instead of the silence that let a failing smoke check go unnoticed
+for a month.
 
 **CI secrets:** `build-test` deliberately needs none. Dependabot pull requests
 read from their own, separate secret store, so a test step that depends on a
