@@ -24,7 +24,10 @@ export class HealthController extends BaseController {
             timestamp: new Date().toISOString(),
             environment: config.server.nodeEnv,
             database: 'disconnected',
-            error: dbStatus.error,
+            // The driver error names the database host, and /api/health is
+            // public and unauthenticated, so it is only safe to echo outside
+            // production. Monitoring keys off `database`, not this field.
+            ...(config.server.nodeEnv === 'production' ? {} : { error: dbStatus.error }),
           },
           undefined,
           503

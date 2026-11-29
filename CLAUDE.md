@@ -426,11 +426,23 @@ GitHub Actions workflows in `.github/workflows/`:
 | `codeql.yml`             | SAST analysis (the blocking security gate)                              | Every push/PR + weekly    |
 | `container-security.yml` | Trivy Dockerfile config + CVE scan                                      | When Dockerfiles change   |
 | `plan-review.yml`        | Claude plan review, posts a `VERDICT:` line                             | PR changing a `*-plan.md` |
+| `uptime.yml`             | Probes the Render `/api/health` endpoint; doubles as a keep-alive       | Every 10 min + manual     |
 
 **Jobs:** `quality` (format, lint, deprecated-package check), `build-test`
 (prisma validate/generate, build, 151 tests), `security` (dependency audit,
 license compliance, Gitleaks), `e2e` (Playwright + axe-core), and `smoke`, which
 polls the Render health endpoint after a merge to `main`.
+
+**Uptime monitoring.** `smoke` only runs on a merge to `main`, so an outage
+between deploys is invisible to it — the backend was down from 2026-10-26 and
+nothing reported it for over a month. `uptime.yml` closes that gap on a 10
+minute schedule, and also asserts `"database":"connected"`, since the process
+can answer while having lost Postgres. The same cadence keeps the Render free
+instance from sleeping (it idles out after ~15 minutes; a cold wake measured
+108s to first byte). Polling loops in both workflows are bounded by a
+wall-clock deadline that sits inside `timeout-minutes`; an unbounded loop gets
+killed by the runner and reports `cancelled` rather than reaching its `exit 1`,
+which is exactly how the October outage stayed hidden.
 
 The dependency audit reports to the step summary rather than failing the build —
 every current high-severity advisory is transitive through `@prisma/client`,
@@ -461,8 +473,52 @@ repository secret fails every Dependabot PR no matter what it bumps.
 **Render Configuration:**
 
 - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile && pnpm run build`
-- Pre-Deploy Command: `cd apps/backend && npx prisma migrate deploy`
-- Start Command: `cd apps/backend && node dist/server.js`
+- Pre-Deploy Command: _(unavailable — paid instance types only)_
+- Start Command: `cd apps/backend && npx prisma migrate deploy && node dist/server.js`
+
+**Known fragility in that start command.** The `&&` makes a reachable database
+a precondition for the process starting at all. When `migrate deploy` cannot
+connect, `node dist/server.js` never runs, nothing ever calls `app.listen`, and
+Render's router holds incoming connections open against an upstream that does
+not exist — so the service returns _zero bytes_ rather than an error. That is
+much harder to diagnose than a 500, and it is what the 2026-11-29 deploy log
+shows:
+
+```
+Error: P1001: Can't reach database server at aws-1-ap-south-1.pooler.supabase.com:5432
+==> Running 'cd apps/backend && npx prisma migrate deploy && node dist/server.js'
+   (repeating every ~90s)
+```
+
+The migrations were already applied, so the command was a no-op that still took
+the whole service down.
+
+A Pre-Deploy Command would be the clean fix, since a failed migration would
+then leave the previous version serving — but Render offers it on paid
+instance types only, so it is not an option here. On the free tier, stop the
+migration from gating the server:
+
+```
+cd apps/backend && (npx prisma migrate deploy || true); node dist/server.js
+```
+
+The server then boots, `/api/health` reports `"database":"disconnected"`, and
+`uptime.yml` raises it — instead of the whole service going silent.
+
+**What that costs.** `|| true` swallows a genuine migration failure as
+readily as an unreachable database, so the new code can come up against an
+old schema and the only trace is the deploy log. That is the right trade on a
+free tier — a service that starts and reports its state beats one that
+vanishes — but it means a failed migration is no longer loud. Running
+`migrate deploy` from CI or the Build Command instead keeps the failure
+visible, at the cost of running migrations further from the deploy.
+
+Two settings make the degraded path behave: `app.listen` runs before any
+database work in `src/server.ts`, and the pg pool sets
+`connectionTimeoutMillis` in `src/database/prisma.ts`. Without the timeout,
+pg waits forever for a host that accepts packets but never answers, so every
+request — `/api/health` included — hangs rather than failing, and the service
+returns zero bytes even though the process is up.
 
 ## Current Progress
 
@@ -503,7 +559,7 @@ User clicks "Sign in with Google"
   → User sees authenticated UI
 ```
 
-**Key benefit:** Cookie is set on Vercel domain (first-party), not Koyeb domain (third-party).
+**Key benefit:** Cookie is set on Vercel domain (first-party), not Render domain (third-party).
 
 **Security hardening:**
 

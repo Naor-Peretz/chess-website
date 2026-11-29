@@ -185,12 +185,23 @@ jobs:
     steps:
       # Render redeploys asynchronously after a merge, so poll rather than
       # curling once and testing whatever the previous deploy left running.
-      # The free tier cold-starts: a first request measured 56s, hence the
+      # The free tier cold-starts: a cold request measured 108s, hence the
       # generous per-attempt timeout.
+      #
+      # The loop is bounded by a wall-clock deadline that sits inside
+      # timeout-minutes. The previous version ran up to 30 attempts of
+      # (90s curl + 20s sleep) = 55 minutes against a 15 minute job timeout, so
+      # the runner killed it mid-loop and reported "cancelled" -- the exit 1
+      # below was never reached. That ambiguous status is why the backend being
+      # down from 2026-10-26 went unnoticed for over a month.
       - name: Wait for backend health
         run: |
           URL="https://chess-website-cm4y.onrender.com/api/health"
-          for attempt in $(seq 1 30); do
+          BUDGET_SECONDS=660
+          deadline=$(( $(date +%s) + BUDGET_SECONDS ))
+          attempt=0
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            attempt=$((attempt + 1))
             code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 90 "$URL" || echo "000")
             if [ "$code" = "200" ]; then
               echo "Healthy after ${attempt} attempt(s):"
@@ -200,5 +211,5 @@ jobs:
             echo "Attempt ${attempt}: HTTP ${code}, retrying in 20s"
             sleep 20
           done
-          echo "Backend did not report healthy within 10 minutes"
+          echo "::error::Backend did not report healthy within ${BUDGET_SECONDS}s (${attempt} attempts)"
           exit 1

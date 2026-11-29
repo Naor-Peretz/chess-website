@@ -16,6 +16,13 @@ function createPrismaClient(): PrismaClient {
   // Create PostgreSQL connection pool
   const pool = new pg.Pool({
     connectionString: config.database.url,
+    // pg defaults to waiting indefinitely for a connection. A database host
+    // that accepts packets but never answers -- a paused Supabase project, a
+    // pooler that has gone away -- would then hang every request, /api/health
+    // included, until the OS gives up on the TCP connect. The caller sees no
+    // response at all rather than an error, which is the exact failure this
+    // service spent a month in. Bounding the wait turns it into a prompt 503.
+    connectionTimeoutMillis: 5000,
   });
 
   // Create Prisma adapter

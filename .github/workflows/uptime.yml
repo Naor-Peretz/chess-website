@@ -1,0 +1,56 @@
+name: Uptime
+
+# Continuous health probe for the Render backend.
+#
+# Two jobs in one: it fails loudly the first time the backend stops answering
+# (the post-deploy smoke check in ci.yml only runs on a merge to main, so an
+# outage between deploys is invisible), and the 10 minute cadence doubles as a
+# keep-alive, since Render's free tier sleeps after roughly 15 minutes idle and
+# a cold wake has measured 108s to first byte.
+#
+# Note: GitHub disables scheduled workflows on a repository with no activity for
+# 60 days. If the probes stop appearing, re-enable it from the Actions tab.
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let a slow cold start overlap with the next scheduled probe.
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  health:
+    name: Backend health
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe /api/health
+        run: |
+          URL="https://chess-website-cm4y.onrender.com/api/health"
+          # Two attempts, because a single timeout would report a normal
+          # cold-start wake-up as an outage.
+          for attempt in 1 2; do
+            code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 150 "$URL" || echo "000")
+            if [ "$code" = "200" ]; then
+              echo "HTTP 200 on attempt ${attempt}"
+              cat /tmp/health.json
+              # The process can answer while having lost Postgres; treat that
+              # as down rather than up. Parsed with jq rather than grepped, so
+              # a whitespace change in the response does not read as an outage.
+              if ! jq -e '.data.database == "connected"' /tmp/health.json >/dev/null; then
+                echo "::error::Backend is up but reports the database as disconnected"
+                exit 1
+              fi
+              exit 0
+            fi
+            echo "Attempt ${attempt}: HTTP ${code}"
+            sleep 15
+          done
+          echo "::error::Backend unreachable: no 200 from ${URL}"
+          exit 1
