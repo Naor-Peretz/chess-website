@@ -515,7 +515,7 @@ User clicks "Sign in with Google"
   → User sees authenticated UI
 ```
 
-**Key benefit:** Cookie is set on Vercel domain (first-party), not Koyeb domain (third-party).
+**Key benefit:** Cookie is set on Vercel domain (first-party), not Render domain (third-party).
 
 **Security hardening:**
 
