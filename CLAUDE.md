@@ -473,8 +473,31 @@ repository secret fails every Dependabot PR no matter what it bumps.
 **Render Configuration:**
 
 - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile && pnpm run build`
-- Pre-Deploy Command: `cd apps/backend && npx prisma migrate deploy`
-- Start Command: `cd apps/backend && node dist/server.js`
+- Pre-Deploy Command: _(none configured)_
+- Start Command: `cd apps/backend && npx prisma migrate deploy && node dist/server.js`
+
+**Known fragility in that start command.** The `&&` makes a reachable database
+a precondition for the process starting at all. When `migrate deploy` cannot
+connect, `node dist/server.js` never runs, nothing ever calls `app.listen`, and
+Render's router holds incoming connections open against an upstream that does
+not exist — so the service returns _zero bytes_ rather than an error. That is
+much harder to diagnose than a 500, and it is what the 2026-11-29 deploy log
+shows:
+
+```
+Error: P1001: Can't reach database server at aws-1-ap-south-1.pooler.supabase.com:5432
+==> Running 'cd apps/backend && npx prisma migrate deploy && node dist/server.js'
+   (repeating every ~90s)
+```
+
+The migrations were already applied, so the command was a no-op that still took
+the whole service down. Note also `src/server.ts`: `await connectWithRetry()`
+runs _before_ `app.listen`, and gives up after 5 attempts, so even a started
+process exits rather than serving a degraded response.
+
+Moving the migration to a Pre-Deploy Command leaves the previous version
+serving when a deploy cannot reach the database, instead of replacing it with
+one that cannot boot.
 
 ## Current Progress
 
