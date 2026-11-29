@@ -41,8 +41,9 @@ jobs:
               echo "HTTP 200 on attempt ${attempt}"
               cat /tmp/health.json
               # The process can answer while having lost Postgres; treat that
-              # as down rather than up.
-              if ! grep -q '"database":"connected"' /tmp/health.json; then
+              # as down rather than up. Parsed with jq rather than grepped, so
+              # a whitespace change in the response does not read as an outage.
+              if ! jq -e '.data.database == "connected"' /tmp/health.json >/dev/null; then
                 echo "::error::Backend is up but reports the database as disconnected"
                 exit 1
               fi

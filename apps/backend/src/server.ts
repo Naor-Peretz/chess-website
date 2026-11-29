@@ -1,5 +1,4 @@
 import app from './app';
-import * as Sentry from '@sentry/node';
 import { config, validateConfig } from './config/unifiedConfig';
 import { connectWithRetry, disconnectWithTimeout } from './database/prisma';
 import { services } from './services/serviceContainer';
@@ -34,15 +33,14 @@ async function startServer(): Promise<void> {
 
   // Establish the connection in the background so a slow or unreachable
   // database delays nothing. Failure is reported, not fatal.
+  // connectWithRetry already reports the final failure to Sentry, so this only
+  // needs to keep the rejection from going unhandled and leave a line in the
+  // Render logs.
   void connectWithRetry().catch((error: unknown) => {
     console.error(
       'Database unreachable at startup - serving in degraded mode; /api/health will report it:',
       error instanceof Error ? error.message : error
     );
-    Sentry.captureException(error, {
-      tags: { phase: 'startup' },
-      extra: { degraded: true },
-    });
   });
 
   // Graceful shutdown with timeout

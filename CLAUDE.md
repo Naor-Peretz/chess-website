@@ -473,7 +473,7 @@ repository secret fails every Dependabot PR no matter what it bumps.
 **Render Configuration:**
 
 - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile && pnpm run build`
-- Pre-Deploy Command: _(none configured)_
+- Pre-Deploy Command: _(unavailable — paid instance types only)_
 - Start Command: `cd apps/backend && npx prisma migrate deploy && node dist/server.js`
 
 **Known fragility in that start command.** The `&&` makes a reachable database
@@ -495,9 +495,25 @@ the whole service down. Note also `src/server.ts`: `await connectWithRetry()`
 runs _before_ `app.listen`, and gives up after 5 attempts, so even a started
 process exits rather than serving a degraded response.
 
-Moving the migration to a Pre-Deploy Command leaves the previous version
-serving when a deploy cannot reach the database, instead of replacing it with
-one that cannot boot.
+A Pre-Deploy Command would be the clean fix, since a failed migration would
+then leave the previous version serving — but Render offers it on paid
+instance types only, so it is not an option here. On the free tier, separate
+the two commands with `;` instead of `&&` so the server starts regardless:
+
+```
+cd apps/backend && (npx prisma migrate deploy || true); node dist/server.js
+```
+
+The server then boots, `/api/health` reports `"database":"disconnected"`, and
+`uptime.yml` raises it — instead of the whole service going silent. Running
+`migrate deploy` from CI or the Build Command is the other option.
+
+Two settings make the degraded path behave: `app.listen` runs before any
+database work in `src/server.ts`, and the pg pool sets
+`connectionTimeoutMillis` in `src/database/prisma.ts`. Without the timeout,
+pg waits forever for a host that accepts packets but never answers, so every
+request — `/api/health` included — hangs rather than failing, and the service
+returns zero bytes even though the process is up.
 
 ## Current Progress
 
