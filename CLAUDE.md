@@ -491,22 +491,27 @@ Error: P1001: Can't reach database server at aws-1-ap-south-1.pooler.supabase.co
 ```
 
 The migrations were already applied, so the command was a no-op that still took
-the whole service down. Note also `src/server.ts`: `await connectWithRetry()`
-runs _before_ `app.listen`, and gives up after 5 attempts, so even a started
-process exits rather than serving a degraded response.
+the whole service down.
 
 A Pre-Deploy Command would be the clean fix, since a failed migration would
 then leave the previous version serving — but Render offers it on paid
-instance types only, so it is not an option here. On the free tier, separate
-the two commands with `;` instead of `&&` so the server starts regardless:
+instance types only, so it is not an option here. On the free tier, stop the
+migration from gating the server:
 
 ```
 cd apps/backend && (npx prisma migrate deploy || true); node dist/server.js
 ```
 
 The server then boots, `/api/health` reports `"database":"disconnected"`, and
-`uptime.yml` raises it — instead of the whole service going silent. Running
-`migrate deploy` from CI or the Build Command is the other option.
+`uptime.yml` raises it — instead of the whole service going silent.
+
+**What that costs.** `|| true` swallows a genuine migration failure as
+readily as an unreachable database, so the new code can come up against an
+old schema and the only trace is the deploy log. That is the right trade on a
+free tier — a service that starts and reports its state beats one that
+vanishes — but it means a failed migration is no longer loud. Running
+`migrate deploy` from CI or the Build Command instead keeps the failure
+visible, at the cost of running migrations further from the deploy.
 
 Two settings make the degraded path behave: `app.listen` runs before any
 database work in `src/server.ts`, and the pg pool sets
