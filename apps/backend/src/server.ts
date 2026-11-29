@@ -1,4 +1,5 @@
 import app from './app';
+import * as Sentry from '@sentry/node';
 import { config, validateConfig } from './config/unifiedConfig';
 import { connectWithRetry, disconnectWithTimeout } from './database/prisma';
 import { services } from './services/serviceContainer';
@@ -9,9 +10,19 @@ validateConfig();
 const PORT = config.server.port;
 
 async function startServer(): Promise<void> {
-  // Connect to database with retry logic
-  await connectWithRetry();
-
+  // Bind the port before touching the database, and never let a failed
+  // connection stop the process.
+  //
+  // This used to `await connectWithRetry()` first and exit(1) on failure. When
+  // the database was unreachable, app.listen was therefore never called, so
+  // Render's router had no upstream and held incoming connections open: the
+  // service returned *zero bytes* rather than an error. That silence is what
+  // made the 2026-10-26 outage take over a month to notice.
+  //
+  // Listening regardless means /api/health always answers and reports
+  // "database":"disconnected", which the uptime workflow alerts on. The pg
+  // pool opens connections on demand, so the app recovers by itself once the
+  // database comes back -- no restart needed.
   const server = app.listen(PORT, () => {
     // eslint-disable-next-line no-console
     console.log(`Server running on port ${PORT}`);
@@ -19,6 +30,19 @@ async function startServer(): Promise<void> {
     console.log(`Environment: ${config.server.nodeEnv}`);
     // eslint-disable-next-line no-console
     console.log(`Health check: http://localhost:${PORT}/api/health`);
+  });
+
+  // Establish the connection in the background so a slow or unreachable
+  // database delays nothing. Failure is reported, not fatal.
+  void connectWithRetry().catch((error: unknown) => {
+    console.error(
+      'Database unreachable at startup - serving in degraded mode; /api/health will report it:',
+      error instanceof Error ? error.message : error
+    );
+    Sentry.captureException(error, {
+      tags: { phase: 'startup' },
+      extra: { degraded: true },
+    });
   });
 
   // Graceful shutdown with timeout
