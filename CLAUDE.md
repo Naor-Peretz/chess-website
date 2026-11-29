@@ -473,8 +473,23 @@ every current high-severity advisory is transitive through `@prisma/client`,
 `@sentry/nextjs`, or the Next toolchain. Dependabot security updates are the
 remediation path. Deprecated packages still fail.
 
-`main` is protected by a ruleset: PR required, no force-push, no deletion, admin
-bypass.
+`main` is protected by a ruleset (id 22445287): PR required, no force-push, no
+deletion, and these status checks must pass — `Quality`, `Build & Test`,
+`Security`, `E2E & Accessibility`, `Analyze (javascript-typescript)`, `CodeQL`.
+
+`Post-deploy smoke` is deliberately **not** required: it is skipped on pull
+requests, because it probes the already-deployed service. Vercel's two checks
+are not required either — `Build & Test` already builds the frontend, so a
+preview-deploy hiccup should not block a backend fix. The six that are required
+were confirmed to report on all three kinds of pull request here: a docs-only
+one, a workflow-only one, and a Dependabot one.
+
+Branches do not have to be up to date before merging
+(`strict_required_status_checks_policy: false`), which keeps one merge to `main`
+from invalidating every other open pull request. Admin bypass remains `always`,
+so these checks can still be overridden — but that is now a deliberate act with
+a warning, instead of the silence that let a failing smoke check go unnoticed
+for a month.
 
 **CI secrets:** `build-test` deliberately needs none. Dependabot pull requests
 read from their own, separate secret store, so a test step that depends on a
@@ -498,15 +513,16 @@ repository secret fails every Dependabot PR no matter what it bumps.
 
 - Build Command: `NODE_ENV=development pnpm install --frozen-lockfile && pnpm run build`
 - Pre-Deploy Command: _(unavailable — paid instance types only)_
-- Start Command: `cd apps/backend && npx prisma migrate deploy && node dist/server.js`
+- Start Command: `cd apps/backend && (npx prisma migrate deploy || true); node dist/server.js`
 
-**Known fragility in that start command.** The `&&` makes a reachable database
-a precondition for the process starting at all. When `migrate deploy` cannot
-connect, `node dist/server.js` never runs, nothing ever calls `app.listen`, and
-Render's router holds incoming connections open against an upstream that does
-not exist — so the service returns _zero bytes_ rather than an error. That is
-much harder to diagnose than a 500, and it is what the 2026-11-29 deploy log
-shows:
+**Why the migration does not gate the server.** It used to, as
+`npx prisma migrate deploy && node dist/server.js`, and that `&&` is what kept
+the service down for a month. When `migrate deploy` could not reach the
+database, `node dist/server.js` never ran, nothing ever called `app.listen`, and
+Render's router held incoming connections open against an upstream that did not
+exist — so the service returned _zero bytes_ rather than an error. That reads as
+a hang rather than a failure and is much harder to diagnose than a 500. It is
+what the 2026-11-29 deploy log shows:
 
 ```
 Error: P1001: Can't reach database server at aws-1-ap-south-1.pooler.supabase.com:5432
@@ -517,25 +533,20 @@ Error: P1001: Can't reach database server at aws-1-ap-south-1.pooler.supabase.co
 The migrations were already applied, so the command was a no-op that still took
 the whole service down.
 
-A Pre-Deploy Command would be the clean fix, since a failed migration would
-then leave the previous version serving — but Render offers it on paid
-instance types only, so it is not an option here. On the free tier, stop the
-migration from gating the server:
-
-```
-cd apps/backend && (npx prisma migrate deploy || true); node dist/server.js
-```
-
-The server then boots, `/api/health` reports `"database":"disconnected"`, and
-`uptime.yml` raises it — instead of the whole service going silent.
+A Pre-Deploy Command would have been the cleaner fix, since a failed migration
+would then leave the previous version serving — but Render offers it on paid
+instance types only, so it is not an option here. With the current form the
+server boots either way, `/api/health` reports `"database":"disconnected"`, and
+`uptime.yml` raises it — instead of the whole service going silent. The idle
+that started the chain is itself prevented now by `db-keepalive.yml`.
 
 **What that costs.** `|| true` swallows a genuine migration failure as
-readily as an unreachable database, so the new code can come up against an
-old schema and the only trace is the deploy log. That is the right trade on a
-free tier — a service that starts and reports its state beats one that
-vanishes — but it means a failed migration is no longer loud. Running
-`migrate deploy` from CI or the Build Command instead keeps the failure
-visible, at the cost of running migrations further from the deploy.
+readily as an unreachable database, so new code can come up against an old
+schema with no trace but the deploy log. That is the right trade on a free
+tier — a service that starts and reports its state beats one that vanishes —
+but it means a failed migration is no longer loud. Running `migrate deploy`
+from CI or the Build Command instead would keep the failure visible, at the
+cost of running migrations further from the deploy.
 
 Two settings make the degraded path behave: `app.listen` runs before any
 database work in `src/server.ts`, and the pg pool sets
